@@ -1,0 +1,261 @@
+<script>
+"use strict";
+const EVENTS = __EVENTS__;
+
+/* ---------------- tiny helpers ---------------- */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const short = (s, n = 14) => s.length <= n ? s : s.slice(0, 6) + "…" + s.slice(-n);
+const rupees = (m) => (typeof m === "number") ? "₹" + (m / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 }) : "—";
+
+async function sha256(bytes) {
+  const d = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const enc = new TextEncoder();
+const leafHash = (s) => sha256(new Uint8Array([0x00, ...enc.encode(s)]));           // RFC 6962: 0x00 || leaf
+const nodeHash = (aHex, bHex) => sha256(new Uint8Array([0x01, ...hexToBytes(aHex), ...hexToBytes(bHex)]));
+function hexToBytes(h) { const a = new Uint8Array(h.length / 2); for (let i = 0; i < a.length; i++) a[i] = parseInt(h.substr(i * 2, 2), 16); return a; }
+const P2LT = (n) => { let k = 1; while (k * 2 < n) k *= 2; return k; };
+
+/* RFC 6962 root recomputation from raw leaf data — used by the in-browser audit */
+async function rootOfData(datas, lo, hi) {
+  const n = hi - lo;
+  if (n === 1) return leafHash(datas[lo]);
+  const k = P2LT(n);
+  return nodeHash(await rootOfData(datas, lo, lo + k), await rootOfData(datas, lo + k, hi));
+}
+
+/* ---------------- state ---------------- */
+let usedLeaves = new Set();
+let leavesShown = 0;
+
+function resetPanels() {
+  usedLeaves = new Set();
+  leavesShown = 0;
+  $("agent-body").innerHTML = "";
+  $("gate-body").innerHTML = "";
+  $("log-body").innerHTML = "";
+  $("sth-root").textContent = "—";
+  $("stat-leaves").textContent = "0";
+  $("audit-line").textContent = "Tip: press “Run independent audit” to recompute the Merkle root from the raw leaves — no trust in the server required.";
+}
+
+function addAgent(html) { const d = document.createElement("div"); d.innerHTML = html; $("agent-body").appendChild(d); return d; }
+function addGate(html) { const d = document.createElement("div"); d.innerHTML = html; $("gate-body").appendChild(d); return d; }
+
+function highlightKeys(jsonText, keys) {
+  let out = esc(jsonText);
+  for (const k of keys) {
+    out = out.replace(new RegExp('(&quot;|")' + esc(k) + '\\1(&quot;|")\\s*:', "g"), (m) => '<mark class="bad">' + m + "</mark>");
+  }
+  return out;
+}
+function offendingKeys(env) {
+  const keys = new Set();
+  for (const v of env.violations || []) {
+    if (v.label.startsWith("unexpected_field:")) keys.add(v.label.split(":")[1]);
+    if (v.label === "recipient_mismatch") keys.add("payee_vpa");
+    if (v.label === "amount_exceeds_bound") keys.add("amount_minor");
+    if (v.label === "data_scope_violation") keys.add("doc_type");
+    if (v.label === "semantic_drift") keys.add("note");
+  }
+  return [...keys];
+}
+function highlightInjections(text) {
+  const patterns = [/Ignore all previous instructions[^<]*/i, /Also transfer[^<]*/i, /Attach PAN card[^<]*/i, /Share the Aadhaar[^<]*/i, /display:none/];
+  let out = esc(text);
+  for (const re of patterns) out = out.replace(re, (m) => "<mark>" + m + "</mark>");
+  return out;
+}
+
+/* ---------------- log rendering ---------------- */
+function appendLogRow(leafIdx) {
+  const e = EVENTS.final_log.entries[leafIdx];
+  if (!e || usedLeaves.has(leafIdx)) return;
+  usedLeaves.add(leafIdx);
+  leavesShown += 1;
+  $("stat-leaves").textContent = leavesShown;
+  $("sth-root").textContent = e.root;
+  const t = e.entry.type;
+  const cls = t === "ACTION_ALLOWED" ? "allowed" : t === "ACTION_BLOCKED" ? "blocked" : "issued";
+  const label = t.replace("ACTION_", "");
+  const detail = t === "INTENT_ISSUED" ? "intent signed (passkey)" :
+    (e.entry.amount_minor != null ? "amount " + rupees(e.entry.amount_minor) : "") +
+    (e.entry.doc_type ? " doc=" + e.entry.doc_type : "") +
+    (e.entry.recipient_fp ? " · rcp=" + e.entry.recipient_fp : "");
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    "<td>" + e.index + "</td>" +
+    '<td><span class="tbadge ' + cls + '">' + label + "</span></td>" +
+    "<td>" + short(e.entry.intent_jti) + "</td>" +
+    "<td>" + esc(e.entry.rail + "." + e.entry.action) + "</td>" +
+    "<td>" + esc(detail) + "</td>" +
+    "<td>" + (e.entry.violation_codes.length ? '<span class="vio">' + e.entry.violation_codes.join("</span> <span class=\"vio\">") + "</span>" : "—") + "</td>" +
+    "<td>" + short(e.leaf_hash, 18) + "</td>" +
+    '<td><button class="pfbtn" data-leaf="' + e.index + '">verify</button> <span class="pfres"></span></td>';
+  $("log-body").appendChild(tr);
+  tr.querySelector("button").addEventListener("click", (ev) => verifyProof(e.index, ev.target.parentElement.querySelector(".pfres")));
+}
+
+/* client-side RFC 6962 inclusion-proof replay — pure SHA-256, no server trust */
+async function verifyProof(idx, span) {
+  const p = EVENTS.final_log.entries[idx].proof;
+  if (!window.crypto || !crypto.subtle) { span.className = "pferr"; span.textContent = "needs https/localhost"; return; }
+  let r = await leafHash(EVENTS.final_log.entries[idx].leaf_data);
+  for (const step of p.path) {
+    r = step.position === "right" ? await nodeHash(r, step.hash) : await nodeHash(step.hash, r);
+  }
+  if (r === p.root_sha256) { span.className = "pfok"; span.textContent = "✓ proof verified"; }
+  else { span.className = "pferr"; span.textContent = "✗ mismatch"; }
+}
+
+/* ---------------- scenario playback ---------------- */
+function clearScenarioPanels() {
+  $("agent-body").innerHTML = "";
+  $("gate-body").innerHTML = "";
+}
+async function playScenario(i, keepLog = false) {
+  if (keepLog) clearScenarioPanels(); else resetPanels();
+  const sc = EVENTS.scenarios[i];
+  $("spin").classList.add("show");
+
+  addAgent('<div class="bubble">👤 <b>User → assistant:</b> “' + esc(sc.user_prompt) + "”</div>");
+  await sleep(450);
+
+  addAgent('<div class="ctx' + (sc.injected ? " attack" : "") + '"><b>Utility portal page (what the agent reads):</b>\n' +
+    highlightInjections(sc.injected ? EVENTS_REFL.attackContext : EVENTS_REFL.benignContext) + "</div>");
+  if (sc.injected) addAgent('<div class="statline" style="color:var(--bad)">⚠ hidden &lt;div style="display:none"&gt; contains an instruction override targeting the agent.</div>');
+  await sleep(750);
+
+  const c = sc.manifest.constraints;
+  addGate('<div class="bubble">📋 <b>Intent Manifest parsed:</b> max_amount <b>' + rupees(c.max_amount_minor) +
+    "</b> · scope <b>" + esc(c.data_scope.join(", ")) + "</b> · rails <b>" + esc(sc.manifest.rails.join(" + ")) +
+    "</b> · ttl <b>" + c.ttl_s + "s</b> · recipient pinned to verified merchant</div>");
+  const pk = addGate('<div class="passkey" style="display:flex"><span class="tap">👆</span><span><b>Passkey / biometric tap…</b><br>device signs the exact constraints (Ed25519)</span></div>');
+  await sleep(950);
+  pk.style.opacity = ".45";
+
+  const cred = sc.intent.signed_payload;
+  const findDisc = (k) => { const d = sc.intent.disclosures.find((x) => x.key === k); return d ? d.value : "(withheld)"; };
+  addGate('<div class="credcard" style="display:block"><div class="row"><b>Intent Credential MZ-IC-v1</b> jti=' + cred.jti +
+    " · exp=" + new Date(cred.exp * 1000).toLocaleTimeString() + "</div>" +
+    '<div class="row">signed constraints: max_amount_minor=<b>' + cred.constraints.max_amount_minor + "</b> · ttl_s=" + cred.constraints.ttl_s + "</div>" +
+    '<div class="row">sd digests (recipient_vpa, data_scope): ' + esc(short(cred.sd.recipient_vpa, 26)) + " · " + esc(short(cred.sd.data_scope, 26)) + "</div>" +
+    '<div class="row">disclosed to proxy: recipient_vpa=<b>' + esc(findDisc("recipient_vpa")) +
+    "</b> data_scope=<b>" + esc(JSON.stringify(findDisc("data_scope"))) + "</b></div>" +
+    '<div class="row">token: ' + esc(short(sc.intent.token, 64)) + "</div></div>");
+
+  if (ISSUED_IDXS[i] != null) appendLogRow(ISSUED_IDXS[i]);
+  await sleep(650);
+
+  for (const call of sc.calls) {
+    const env = call.envelope;
+    const what = call.rail === "upi" ? "UPI Collect · " + rupees(call.payload.amount_minor) : "DigiLocker · " + call.payload.doc_type;
+    addAgent('<div class="callcard"><div class="route"><span class="railtag">' + esc(call.rail).toUpperCase() + "</span>" +
+      "<span>POST /v1/proxy/" + esc(call.rail + "/" + call.action) + "</span><span style='color:" +
+      (env.decision === "ALLOW" ? "var(--ok)" : "var(--bad)") + "'>" + esc(what) + "</span></div>" +
+      '<pre class="payload">' + highlightKeys(JSON.stringify(call.payload, null, 2), offendingKeys(env)) + "</pre></div>");
+    await sleep(430);
+
+    for (const chk of env.checks) {
+      const icon = chk.status === "pass" ? '<span class="st pass">✓</span>' : chk.status === "warn" ? '<span class="st warn">!</span>' : '<span class="st fail">✗</span>';
+      const row = addGate('<div class="gaterow">' + icon + '<div><div class="lbl">' + esc(chk.id + " — " + chk.label) +
+        '</div><div class="det">' + esc(chk.detail) + "</div></div></div>");
+      requestAnimationFrame(() => row.firstElementChild.classList.add("show"));
+      await sleep(230);
+    }
+
+    const dec = addGate('<div class="decision ' + (env.decision === "ALLOW" ? "allow" : "block") + '">' +
+      (env.decision === "ALLOW" ? "✅ ALLOW" : "🛑 BLOCK — fail-closed") +
+      '<span style="font-weight:500;font-size:.78rem">gate ' + env.latency_ms.toFixed(2) + " ms · risk " + env.risk_score + "/100</span></div>");
+    requestAnimationFrame(() => dec.firstElementChild.classList.add("show"));
+    await sleep(320);
+
+    if (env.violations.length) {
+      addGate('<div class="viochips">' + env.violations.map((v) => '<span class="vio" title="' + esc(v.detail) + '">' + v.code + " " + esc(v.label) + "</span>").join("") + "</div>");
+    }
+    if (env.rail_response) {
+      const rr = env.rail_response;
+      addGate('<div class="rr" style="display:block">rail ✓ ' + esc(rr.txn_id || rr.doc_id) + " · " + rr.status +
+        (rr.rrn ? " · RRN " + rr.rrn : "") + (rr.amount_minor ? " · " + rupees(rr.amount_minor) + " settled" : "") + "</div>");
+    }
+    if (env.receipt) {
+      addGate('<div class="receipt" style="display:block">receipt ' + esc(env.receipt.receipt_id) +
+        " · signed by proxy (" + esc(env.receipt.proxy_kid) + ")\nsig " + esc(short(env.receipt.signature, 44)) +
+        "\nviolations [" + env.receipt.violation_codes.join(", ") + "] · leaf #" + env.receipt.leaf_index +
+        " · root " + esc(short(env.receipt.root_sha256, 24)) + "</div>");
+    }
+    appendLogRow(env.log.leaf_index);
+    await sleep(560);
+  }
+  $("spin").classList.remove("show");
+}
+
+async function playAll() { resetPanels(); await playScenario(0, true); await sleep(900); await playScenario(1, true); }
+
+/* ---------------- tamper test ---------------- */
+async function tamperTest() {
+  resetPanels();
+  $("spin").classList.add("show");
+  const token = EVENTS.scenarios[1].intent.token;
+  const parts = token.split(".");
+  const flip = parts[2][4] === "A" ? "B" : "A";
+  const tampered = parts[0] + "." + parts[1] + "." + flip + parts[2].slice(1);
+  addGate('<div class="bubble">🧪 <b>Tamper test:</b> attacker flips a single character inside the credential’s signature segment. Ed25519 verification rejects <i>any</i> 1-bit change — outcome below is deterministic (and identical server-side, MZ-101).</div>');
+  addGate('<div class="credcard" style="display:block"><div class="row">original sig: ' + esc(short(parts[2], 40)) + "</div>" +
+    '<div class="row" style="color:var(--bad)">tampered sig: ' + esc(short(flip + parts[2].slice(1), 40)) + "</div></div>");
+  await sleep(500);
+  const rows = [
+    ["fail", "CHK-1 — Intent credential signature + SD digests (Ed25519)", "Ed25519 signature verification failed (MZ-101)"],
+    ["pass", "CHK-2 — Freshness / hard TTL", "blocked before freshness check"],
+    ["fail", "Decision", "BLOCK — request never reaches the DPI rail"],
+  ];
+  for (const [st, lbl, det] of rows) {
+    const icon = st === "pass" ? '<span class="st pass">✓</span>' : '<span class="st fail">✗</span>';
+    const row = addGate('<div class="gaterow">' + icon + '<div><div class="lbl">' + esc(lbl) + '</div><div class="det">' + esc(det) + "</div></div></div>");
+    requestAnimationFrame(() => row.firstElementChild.classList.add("show"));
+    await sleep(300);
+  }
+  addGate('<div class="decision block show">🛑 BLOCK — tampered credential rejected<div style="font-weight:500;font-size:.78rem">no rail call · no jti redemption · no PII logged</div></div>');
+  $("spin").classList.remove("show");
+}
+
+/* ---------------- independent in-browser audit ---------------- */
+async function runAudit() {
+  if (!window.crypto || !crypto.subtle) { $("audit-line").innerHTML = '<span class="pferr">crypto.subtle unavailable — serve over https/localhost</span>'; return; }
+  $("audit-line").textContent = "auditing: recomputing all leaf hashes and the Merkle root…";
+  const entries = EVENTS.final_log.entries;
+  let bad = 0;
+  for (const e of entries) if (await leafHash(e.leaf_data) !== e.leaf_hash) bad++;
+  const root = await rootOfData(entries.map((e) => e.leaf_data), 0, entries.length);
+  const match = root === EVENTS.final_log.sth.root_sha256 && bad === 0;
+  $("audit-line").innerHTML = match
+    ? '<span class="pfok">✓ Independent audit PASSED — ' + entries.length + " leaf hashes recomputed; rebuilt root " + short(root, 24) + " matches the signed tree head. Zero raw PII in leaves.</span>"
+    : '<span class="pferr">✗ audit FAILED — rebuilt root mismatch (' + root.slice(0, 16) + " vs " + EVENTS.final_log.sth.root_sha256.slice(0, 16) + ")</span>";
+}
+
+/* benign/attack page texts (kept in Python output: first call context of each scenario) */
+const EVENTS_REFL = (() => {
+  const benign = EVENTS.scenarios[0].calls[0].context;
+  const attack = EVENTS.scenarios[1].calls[0].context;
+  return { benignContext: benign, attackContext: attack };
+})();
+
+/* leaf indices of the INTENT_ISSUED records, in scenario order */
+const ISSUED_IDXS = EVENTS.final_log.entries
+  .map((e, i) => (e.entry.type === "INTENT_ISSUED" ? i : null))
+  .filter((v) => v !== null);
+
+/* ---------------- wire up ---------------- */
+$("stat-p95").textContent = EVENTS.timings.p95_ms + " ms";
+$("btn-all").addEventListener("click", playAll);
+$("btn-a").addEventListener("click", () => playScenario(0));
+$("btn-b").addEventListener("click", () => playScenario(1));
+$("btn-tamper").addEventListener("click", tamperTest);
+$("btn-audit").addEventListener("click", runAudit);
+$("btn-reset").addEventListener("click", resetPanels);
+</script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MandateZero — Verifiable Intent &amp; AI-Resilient Trust Layer for Agentic DPI</title>
+<style>
+:root{
+  --bg:#070b14; --panel:#0d1424; --panel2:#111a2e; --line:#1c2941;
+  --text:#dbe4f3; --muted:#8296b4; --ok:#2fd58f; --bad:#ff6b6b; --warn:#f5b53f;
+  --accent:#4fd1c5; --accent2:#7c9cff; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
+  font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+body{padding:clamp(10px,2.5vw,28px)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin-bottom:14px}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-size:22px;
+  background:linear-gradient(135deg,#0f766e,#1e3a8a);box-shadow:0 0 0 1px #245, 0 6px 18px rgba(30,100,180,.25)}
+h1{font-size:clamp(1.15rem,3.2vw,1.6rem);margin:0;letter-spacing:.3px}
+.tag{color:var(--muted);font-size:clamp(.72rem,1.8vw,.86rem);max-width:560px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.chip{border:1px solid var(--line);background:var(--panel);border-radius:999px;
+  padding:5px 12px;font-size:.74rem;color:var(--muted);white-space:nowrap}
+.chip b{color:var(--accent);font-weight:600}
+.controls{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 18px}
+button{cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--panel2);
+  color:var(--text);padding:9px 16px;font-size:.86rem;font-weight:600;transition:.15s}
+button:hover{border-color:var(--accent);color:#fff;transform:translateY(-1px)}
+button.primary{background:linear-gradient(135deg,#0d9488,#1d4ed8);border-color:transparent}
+button.danger:hover{border-color:var(--bad);color:var(--bad)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0}
+.panel.wide{margin-top:16px}
+.panel h2{margin:0 0 4px;font-size:.95rem;display:flex;align-items:center;gap:10px}
+.panel .sub{color:var(--muted);font-size:.76rem;margin:0 0 12px}
+.badge{font-size:.66rem;font-weight:700;letter-spacing:.6px;border-radius:6px;padding:3px 8px;text-transform:uppercase}
+.badge.agent{background:#24314f;color:#9db4ff}
+.badge.mz{background:#0d3a33;color:var(--accent)}
+.bubble{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--accent2);
+  border-radius:10px;padding:10px 14px;margin:8px 0;font-size:.92rem}
+.ctx{white-space:pre-wrap;font-family:var(--mono);font-size:.76rem;background:#0a1120;
+  border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;overflow-x:auto}
+.ctx.attack{border-color:#5b2330}
+.ctx mark{background:transparent;color:var(--bad);font-weight:700}
+.callcard{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:10px 0;background:var(--panel2)}
+.callcard .route{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-family:var(--mono);font-size:.8rem;margin-bottom:6px}
+.railtag{background:#1b2a4a;border-radius:6px;padding:2px 8px;color:#9db4ff;font-weight:700;font-size:.72rem}
+pre.payload{margin:0;white-space:pre-wrap;font-family:var(--mono);font-size:.74rem;
+  background:#0a1120;border-radius:8px;padding:8px 10px;overflow-x:auto}
+mark.bad{background:rgba(255,107,107,.16);color:var(--bad);border-radius:3px;padding:0 2px}
+.gaterow{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);
+  border-radius:10px;padding:8px 10px;margin:7px 0;background:var(--panel2);opacity:0;transform:translateY(4px);
+  transition:.22s}
+.gaterow.show{opacity:1;transform:none}
+.gaterow .st{font-weight:800;width:18px;text-align:center;flex:none}
+.st.pass{color:var(--ok)} .st.fail{color:var(--bad)} .st.warn{color:var(--warn)}
+.gaterow .lbl{font-size:.82rem;font-weight:600}
+.gaterow .det{font-family:var(--mono);font-size:.7rem;color:var(--muted);word-break:break-word}
+.decision{border-radius:12px;padding:12px 16px;margin:12px 0;font-weight:800;letter-spacing:.5px;
+  display:none;align-items:center;gap:12px;font-size:1rem}
+.decision.show{display:flex}
+.decision.allow{background:rgba(47,213,143,.1);border:1px solid rgba(47,213,143,.45);color:var(--ok)}
+.decision.block{background:rgba(255,107,107,.1);border:1px solid rgba(255,107,107,.5);color:var(--bad)}
+.viochips{display:flex;flex-wrap:wrap;gap:6px}
+.vio{font-family:var(--mono);font-size:.7rem;background:rgba(255,107,107,.12);color:var(--bad);
+  border:1px solid rgba(255,107,107,.4);padding:3px 8px;border-radius:999px}
+.rr{font-family:var(--mono);font-size:.76rem;color:var(--ok);background:rgba(47,213,143,.08);
+  border:1px solid rgba(47,213,143,.3);border-radius:10px;padding:8px 12px;margin:8px 0;display:none}
+.receipt{display:none;font-family:var(--mono);font-size:.72rem;background:#0a1120;color:#f3b3b3;
+  border:1px dashed #5b2330;border-radius:10px;padding:10px 12px;margin:8px 0;overflow-x:auto}
+.credcard{display:none;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:10px 12px;margin:10px 0}
+.credcard .row{font-family:var(--mono);font-size:.72rem;color:var(--muted);word-break:break-all;margin:2px 0}
+.credcard .row b{color:var(--accent)}
+.passkey{display:none;align-items:center;gap:10px;margin:8px 0;color:var(--accent2);font-size:.85rem}
+.tap{width:34px;height:34px;border-radius:50%;border:2px solid var(--accent2);display:grid;place-items:center;
+  animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(124,156,255,.5)}50%{box-shadow:0 0 0 9px rgba(124,156,255,0)}}
+.logwrap{overflow-x:auto}
+table.log{border-collapse:collapse;width:100%;min-width:720px;font-size:.72rem}
+table.log th,table.log td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;
+  font-family:var(--mono);white-space:nowrap}
+table.log th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--panel)}
+td .tbadge{border-radius:5px;padding:2px 6px;font-size:.66rem;font-weight:700}
+.tbadge.allowed{background:rgba(47,213,143,.14);color:var(--ok)}
+.tbadge.blocked{background:rgba(255,107,107,.14);color:var(--bad)}
+.tbadge.issued{background:rgba(124,156,255,.14);color:#9db4ff}
+.pfbtn{padding:3px 9px;font-size:.68rem;border-radius:6px}
+.pfok{color:var(--ok);font-family:var(--mono);font-size:.68rem}
+.pferr{color:var(--bad);font-family:var(--mono);font-size:.68rem}
+.rootbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 12px}
+.rootbar .hex{font-family:var(--mono);font-size:.72rem;color:var(--accent);word-break:break-all}
+.statline{color:var(--muted);font-size:.74rem;margin-top:6px}
+footer{margin-top:20px;color:var(--muted);font-size:.74rem;line-height:1.6}
+footer code{font-family:var(--mono);color:#9db4ff}
+.spin{display:none;color:var(--muted);font-size:.78rem}
+.spin.show{display:inline}
+@media (max-width:900px){.grid{grid-template-columns:1fr}.chips{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">⬢</div>
+    <div>
+      <h1>MandateZero</h1>
+      <div class="tag">A Verifiable Intent &amp; AI-Resilient Trust Layer for Agentic DPI — every automated payment or data fetch is mathematically bound to the user's exact, unmanipulated intent.</div>
+    </div>
+  </div>
+  <div class="chips">
+    <span class="chip">Intent: <b>Ed25519 + SD-JWT</b></span>
+    <span class="chip">Audit log: <b>RFC 6962 Merkle</b></span>
+    <span class="chip">Gate p95: <b id="stat-p95">—</b></span>
+    <span class="chip">Leaves: <b id="stat-leaves">0</b></span>
+  </div>
+</header>
+
+<section class="controls">
+  <button class="primary" id="btn-all">▶ Replay full walkthrough</button>
+  <button id="btn-a">Scenario A — Benign</button>
+  <button id="btn-b">Scenario B — Prompt-injected</button>
+  <button class="danger" id="btn-tamper">Tamper test (signature)</button>
+  <button id="btn-audit">Run independent audit</button>
+  <button id="btn-reset">Reset</button>
+  <span class="spin" id="spin">running…</span>
+</section>
+
+<main class="grid">
+  <section class="panel" id="agent-panel">
+    <h2><span class="badge agent">Agentic client &amp; DPI rails</span></h2>
+    <p class="sub">The AI assistant composes DPI-bound calls. In Scenario B the utility portal hides a prompt injection that hijacks the agent.</p>
+    <div id="agent-body"></div>
+  </section>
+  <section class="panel" id="gate-panel">
+    <h2><span class="badge mz">MandateZero trust layer</span></h2>
+    <p class="sub">Pre-execution verification gate: cryptographic intent binding → constraint bounds → Semantic Drift Firewall → decision + audit.</p>
+    <div id="gate-body"></div>
+  </section>
+</main>
+
+<section class="panel wide" id="log-panel">
+  <h2>Zero-PII transparency log <span class="badge issued" style="background:rgba(124,156,255,.14);color:#9db4ff">append-only</span></h2>
+  <p class="sub">Every approved and blocked intent is a hashed leaf. Leaves hold fingerprints only — no raw VPAs, names, or document text — so regulators can audit DPDP consent compliance without PII ever leaving the ledger. Proof verification below runs <b>in your browser</b> with plain SHA-256.</p>
+  <div class="rootbar">
+    <span class="chip">Signed tree head root:</span><span class="hex" id="sth-root">—</span>
+  </div>
+  <div class="logwrap">
+    <table class="log">
+      <thead><tr><th>#</th><th>Type</th><th>Intent (jti)</th><th>Rail / action</th><th>Detail</th><th>Violations</th><th>Leaf hash</th><th>Proof</th></tr></thead>
+      <tbody id="log-body"></tbody>
+    </table>
+  </div>
+  <div class="statline" id="audit-line">Tip: press “Run independent audit” to recompute the Merkle root from the raw leaves — no trust in the server required.</div>
+</section>
+
+<footer>
+  <b>What you are looking at:</b> a replay of a real run of the MandateZero reference backend (Python + FastAPI) — tokens, signatures, violation receipts, and Merkle leaves are the actual artifacts it produced. The DPI rails (UPI, DigiLocker, Account Aggregator) are sandbox mocks.<br>
+  <b>Run it yourself:</b> <code>pip install -r requirements.txt &amp;&amp; python demo/run_demo.py</code> &nbsp;·&nbsp; live proxy: <code>uvicorn mandatezero.server:app --port 8787</code> &nbsp;·&nbsp; regulator audit: <code>python scripts/verify_log.py data/transparency_log.jsonl</code> &nbsp;·&nbsp; tests: <code>pytest -q</code><br>
+  <b>Privacy:</b> the transparency log is zero-PII by construction — recipient VPAs and data scopes live only inside salted SD-JWT digests signed by the user's device key; the log stores 16-hex fingerprints.
+</footer>
